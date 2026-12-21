@@ -1,4 +1,5 @@
 #include "auth_util.h"
+#include "osv_client.h"
 #include "sbom_parser.h"
 
 #include <cassert>
@@ -440,6 +441,174 @@ static void test_parse_real_sample_files() {
     std::cout << "[PASS] test_parse_real_sample_files\n";
 }
 
+static void test_osv_detail_handles_vector_moderate_and_no_fix() {
+    // 1. Real OSV JSON shape with CVE alias, CVSS 3.1 vector (10.0 CRITICAL), and fixed event
+    const std::string log4j_json = R"({
+      "id": "GHSA-jfh8-c2jp-5v3q",
+      "aliases": ["CVE-2021-44228"],
+      "summary": "Apache Log4j2 JNDI features do not protect against attacker controlled LDAP and other JNDI related endpoints.",
+      "severity": [
+        {
+          "type": "CVSS_V3",
+          "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"
+        }
+      ],
+      "affected": [
+        {
+          "package": {
+            "name": "org.apache.logging.log4j:log4j-core",
+            "ecosystem": "Maven"
+          },
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                { "introduced": "2.0-beta9" },
+                { "fixed": "2.15.0" }
+              ]
+            }
+          ]
+        }
+      ]
+    })";
+
+    const OsvMatchedVuln m1 = parse_osv_vuln_detail_json(log4j_json, 42, "log4j-core");
+    assert(m1.component_db_id == 42);
+    assert(m1.cve_id == "CVE-2021-44228");
+    assert(m1.cvss_score >= 9.0);
+    assert(std::fabs(m1.cvss_score - 10.0) < 0.01);
+    assert(m1.severity == "CRITICAL");
+    assert(m1.fixed_version == "2.15.0");
+    assert(!m1.description.empty());
+
+    // 2. Advisory without CVE alias, no severity[], database_specific.severity == "MODERATE", no fixed event
+    const std::string ghsa_json = R"({
+      "id": "GHSA-xxxx-yyyy",
+      "summary": "Moderate advisory with no fix yet",
+      "database_specific": {
+        "severity": "MODERATE"
+      },
+      "affected": [
+        {
+          "package": {
+            "name": "some-pkg",
+            "ecosystem": "npm"
+          },
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                { "introduced": "0" }
+              ]
+            }
+          ]
+        }
+      ]
+    })";
+
+    const OsvMatchedVuln m2 = parse_osv_vuln_detail_json(ghsa_json, 7, "some-pkg");
+    assert(m2.component_db_id == 7);
+    assert(m2.cve_id == "GHSA-xxxx-yyyy");
+    assert(m2.severity == "MEDIUM");
+    assert(std::fabs(m2.cvss_score - 5.5) < 0.01);
+    assert(m2.fixed_version.empty());
+
+    std::cout << "[PASS] test_osv_detail_handles_vector_moderate_and_no_fix\n";
+}
+
+static void test_osv_ecosystem_and_querybatch() {
+    assert(normalize_osv_ecosystem("maven") == "Maven");
+    assert(normalize_osv_ecosystem("Maven") == "Maven");
+    assert(normalize_osv_ecosystem("npm") == "npm");
+    assert(normalize_osv_ecosystem("NPM") == "npm");
+    assert(normalize_osv_ecosystem("crates.io") == "crates.io");
+    assert(normalize_osv_ecosystem("cargo") == "crates.io");
+    assert(normalize_osv_ecosystem("Cargo") == "crates.io");
+    assert(normalize_osv_ecosystem("pypi") == "PyPI");
+    assert(normalize_osv_ecosystem("PyPI") == "PyPI");
+    assert(normalize_osv_ecosystem("python") == "PyPI");
+    assert(normalize_osv_ecosystem("go") == "Go");
+    assert(normalize_osv_ecosystem("golang") == "Go");
+    assert(normalize_osv_ecosystem("nuget") == "NuGet");
+    assert(normalize_osv_ecosystem("debian") == "Debian");
+    assert(normalize_osv_ecosystem("apt") == "Debian");
+    assert(normalize_osv_ecosystem("CustomEco") == "CustomEco");
+
+    std::vector<OsvQueryItem> batch = {
+        {1, "lodash", "4.17.20", "npm"},
+        {2, "tokio", "1.18.0", "cargo"},
+    };
+    const std::string body = build_osv_querybatch_json(batch);
+    assert(body.find("\"queries\"") != std::string::npos);
+    assert(body.find("\"lodash\"") != std::string::npos);
+    assert(body.find("\"4.17.20\"") != std::string::npos);
+    assert(body.find("\"npm\"") != std::string::npos);
+    assert(body.find("\"tokio\"") != std::string::npos);
+    assert(body.find("\"crates.io\"") != std::string::npos);
+
+    std::cout << "[PASS] test_osv_ecosystem_and_querybatch\n";
+}
+
+static void test_osv_cvss_vector_scope_and_numeric_score() {
+    // Scope Unchanged with PR:L -> 8.8 HIGH
+    const std::string su_json = R"({
+      "id": "CVE-2023-0001",
+      "severity": [{ "type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H" }]
+    })";
+    const OsvMatchedVuln su = parse_osv_vuln_detail_json(su_json, 1, "pkg-a");
+    assert(std::fabs(su.cvss_score - 8.8) < 0.01);
+    assert(su.severity == "HIGH");
+
+    // Scope Changed with PR:L -> 9.9 CRITICAL (distinct PR weight under S:C)
+    const std::string sc_json = R"({
+      "id": "CVE-2023-0002",
+      "severity": [{ "type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H" }]
+    })";
+    const OsvMatchedVuln sc = parse_osv_vuln_detail_json(sc_json, 2, "pkg-b");
+    assert(std::fabs(sc.cvss_score - 9.9) < 0.01);
+    assert(sc.severity == "CRITICAL");
+
+    // Numeric string score
+    const std::string num_json = R"({
+      "id": "CVE-2023-0003",
+      "severity": [{ "type": "CVSS_V3", "score": "7.5" }]
+    })";
+    const OsvMatchedVuln nm = parse_osv_vuln_detail_json(num_json, 3, "pkg-c");
+    assert(std::fabs(nm.cvss_score - 7.5) < 0.01);
+    assert(nm.severity == "HIGH");
+
+    // Zero impact vector -> 0.0 LOW
+    const std::string zero_json = R"({
+      "id": "CVE-2023-0004",
+      "severity": [{ "type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N" }]
+    })";
+    const OsvMatchedVuln zr = parse_osv_vuln_detail_json(zero_json, 4, "pkg-d");
+    assert(std::fabs(zr.cvss_score - 0.0) < 0.01);
+    assert(zr.severity == "LOW");
+
+    // Package-specific fixed_version selection across multiple affected entries
+    const std::string multi_pkg_json = R"({
+      "id": "CVE-2023-0005",
+      "database_specific": { "severity": "HIGH" },
+      "affected": [
+        {
+          "package": { "name": "other-pkg", "ecosystem": "npm" },
+          "ranges": [{ "type": "SEMVER", "events": [{ "introduced": "0" }, { "fixed": "9.9.9" }] }]
+        },
+        {
+          "package": { "name": "target-pkg", "ecosystem": "npm" },
+          "ranges": [{ "type": "SEMVER", "events": [{ "introduced": "1.0.0" }, { "fixed": "2.3.4" }] }]
+        }
+      ]
+    })";
+    const OsvMatchedVuln mp = parse_osv_vuln_detail_json(multi_pkg_json, 5, "target-pkg");
+    assert(mp.fixed_version == "2.3.4");
+    assert(mp.severity == "HIGH");
+    assert(std::fabs(mp.cvss_score - 7.5) < 0.01);
+
+    std::cout << "[PASS] test_osv_cvss_vector_scope_and_numeric_score\n";
+}
+
 int main() {
     test_sha256_and_salted_password();
     test_parse_npm_lock_v3_scoped_and_nested();
@@ -447,6 +616,9 @@ int main() {
     test_parse_cargo_lock_multiversion();
     test_parse_cyclonedx_and_csv();
     test_parse_real_sample_files();
-    std::cout << "All SBOM & Auth tests passed!\n";
+    test_osv_detail_handles_vector_moderate_and_no_fix();
+    test_osv_ecosystem_and_querybatch();
+    test_osv_cvss_vector_scope_and_numeric_score();
+    std::cout << "All SBOM, Auth & OSV tests passed!\n";
     return 0;
 }

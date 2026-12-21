@@ -79,10 +79,17 @@ add_library(sbom_parser STATIC
     backend/src/auth_util.h
 )
 
+# Task 4: WinHTTP OSV.dev batch vulnerability matcher and CVSS v3 vector parser
+add_library(osv_client STATIC
+    backend/src/osv_client.cpp
+    backend/src/osv_client.h
+)
+target_link_libraries(osv_client PUBLIC winhttp)
+
 add_executable(test_sbom_and_osv
     backend/tests/test_sbom_and_osv.cpp
 )
-target_link_libraries(test_sbom_and_osv PRIVATE sbom_parser)
+target_link_libraries(test_sbom_and_osv PRIVATE sbom_parser osv_client)
 add_test(NAME test_sbom_and_osv COMMAND test_sbom_and_osv)
 
-# Targets for Tasks 4-6 will be added below.
+# Targets for Tasks 5-6 will be added below.
