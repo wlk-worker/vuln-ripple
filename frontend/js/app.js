@@ -127,6 +127,7 @@
         vulns_file: null
       });
       const importing = ref(false);
+      const dropActive = ref(false);
       const syncingOsvKey = ref('');
 
       // Benchmark state
@@ -591,10 +592,47 @@
       }
 
       // Project Import & OSV Sync
+      function suggestProjectMetaFromFile(file) {
+        if (!file) return;
+        const baseName = file.name.replace(/(\.cdx)?\.(json|lock|csv)$/i, '');
+        if (!importForm.name) {
+          importForm.name = file.name;
+        }
+        if (!importForm.project_key) {
+          const slug = baseName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+          if (slug) importForm.project_key = slug;
+        }
+      }
+
       function onSingleFileChange(e) {
         importForm.file = (e.target && e.target.files && e.target.files[0]) || null;
-        if (importForm.file && !importForm.name) {
-          importForm.name = importForm.file.name;
+        suggestProjectMetaFromFile(importForm.file);
+      }
+
+      function onSingleFileDrop(e) {
+        dropActive.value = false;
+        const file = (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) || null;
+        if (!file) return;
+        importForm.file = file;
+        suggestProjectMetaFromFile(file);
+        showToast('已载入文件: ' + file.name, 'info');
+      }
+
+      function onCsvFilesDrop(e) {
+        dropActive.value = false;
+        const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+        if (!files.length) return;
+        let matched = 0;
+        for (const f of files) {
+          const lower = f.name.toLowerCase();
+          if (lower.includes('node')) { importForm.nodes_file = f; matched++; }
+          else if (lower.includes('edge')) { importForm.edges_file = f; matched++; }
+          else if (lower.includes('vuln')) { importForm.vulns_file = f; matched++; }
+        }
+        if (matched > 0) {
+          showToast('已载入 ' + matched + ' 个 CSV 文件', 'info');
+        } else {
+          showToast('请拖入包含 nodes / edges / vulns 命名的 CSV 文件', 'error');
         }
       }
 
@@ -857,7 +895,7 @@
         depQuery, depState, depForm, depTotalPages, loadDependencies, addDependency, deleteDependency,
         vulns, vulnSearch, vulnForm, loadVulnerabilities, addVulnerability, deleteVulnerability,
         scans, loadScans,
-        importForm, importing, onSingleFileChange, importProject, deleteProject,
+        importForm, importing, dropActive, onSingleFileChange, onSingleFileDrop, onCsvFilesDrop, importProject, deleteProject,
         syncingOsvKey, syncOsv,
         availableScales, selectedScales, benchmarking, benchmarkResults, runBenchmark, exportBenchChart,
         statusBadgeClass, severityBadgeClass, formatBytes

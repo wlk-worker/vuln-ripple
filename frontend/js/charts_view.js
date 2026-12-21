@@ -8,6 +8,15 @@
     benchLatency: null
   };
 
+  function escHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   function ensureChart(key, el) {
     if (!el || !global.echarts) return null;
     if (charts[key] && charts[key].getDom() !== el) {
@@ -42,9 +51,9 @@
           const idx = params[0].dataIndex;
           const item = list[idx];
           if (!item) return '';
-          return '<div style="font-family:monospace;font-weight:600;margin-bottom:4px;">' + item.label + '</div>' +
-            '<div>传播深度: <b>' + item.depth + '</b> 跳</div>' +
-            '<div>下游波及组件: <b style="color:#dc2626">' + item.downstream_cnt + '</b> 个</div>' +
+          return '<div style="font-family:monospace;font-weight:600;margin-bottom:4px;">' + escHtml(item.label) + '</div>' +
+            '<div>传播深度: <b>' + Number(item.depth || 0) + '</b> 跳</div>' +
+            '<div>下游波及组件: <b style="color:#dc2626">' + Number(item.downstream_cnt || 0) + '</b> 个</div>' +
             '<div>波及占比: <b>' + Number(item.impact_share_pct || 0).toFixed(1) + '%</b></div>' +
             '<div style="color:#2563eb;margin-top:4px;font-size:11px;">点击柱条在图谱中定位该枢纽</div>';
         }

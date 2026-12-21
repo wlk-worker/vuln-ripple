@@ -475,22 +475,42 @@
                     </div>
                   </div>
 
-                  <div v-if="importForm.mode === 'single'" class="drop-zone mb-12">
-                    <label class="form-label">选择锁文件（package-lock.json / Cargo.lock / *.cdx.json）</label>
+                  <div
+                    v-if="importForm.mode === 'single'"
+                    class="drop-zone mb-12"
+                    :class="{ highlight: dropActive }"
+                    @dragover.prevent="dropActive = true"
+                    @dragleave.prevent="dropActive = false"
+                    @drop.prevent="onSingleFileDrop"
+                  >
+                    <label class="form-label">拖拽或选择锁文件（package-lock.json / Cargo.lock / *.cdx.json）</label>
                     <input type="file" accept=".json,.lock" @change="onSingleFileChange" />
+                    <div v-if="importForm.file" class="text-sm text-muted" style="margin-top:6px;">
+                      已选文件：<span class="mono">{{ importForm.file.name }}</span>
+                    </div>
                   </div>
-                  <div v-else class="form-grid mb-12 drop-zone">
+                  <div
+                    v-else
+                    class="form-grid mb-12 drop-zone"
+                    :class="{ highlight: dropActive }"
+                    @dragover.prevent="dropActive = true"
+                    @dragleave.prevent="dropActive = false"
+                    @drop.prevent="onCsvFilesDrop"
+                  >
                     <div>
                       <label class="form-label">nodes.csv</label>
                       <input type="file" accept=".csv" @change="e => importForm.nodes_file = e.target.files[0] || null" />
+                      <div v-if="importForm.nodes_file" class="text-sm text-muted mono">{{ importForm.nodes_file.name }}</div>
                     </div>
                     <div>
                       <label class="form-label">edges.csv</label>
                       <input type="file" accept=".csv" @change="e => importForm.edges_file = e.target.files[0] || null" />
+                      <div v-if="importForm.edges_file" class="text-sm text-muted mono">{{ importForm.edges_file.name }}</div>
                     </div>
                     <div>
                       <label class="form-label">vulns.csv</label>
                       <input type="file" accept=".csv" @change="e => importForm.vulns_file = e.target.files[0] || null" />
+                      <div v-if="importForm.vulns_file" class="text-sm text-muted mono">{{ importForm.vulns_file.name }}</div>
                     </div>
                   </div>
 
