@@ -1,0 +1,6 @@
+cve_id,component_id,cvss_score,severity,fixed_version,description
+CVE-2021-44228,1,10.0,CRITICAL,2.17.1,Apache Log4j2 JNDI features used in configuration allow unauthenticated remote code execution (Log4Shell).
+CVE-2022-3602,3,7.5,HIGH,3.0.7,OpenSSL X.509 email address 4-byte buffer overflow in Punycode decoding can cause crash or RCE.
+CVE-2020-36518,4,7.5,HIGH,2.12.6.1,jackson-databind Java StackOverflow exception and denial of service via large nesting depth.
+CVE-2022-22965,6,9.8,CRITICAL,5.3.18,Spring Framework RCE via Data Binding on JDK 9+ (Spring4Shell).
+CVE-2022-25845,7,9.8,CRITICAL,1.2.83,Fastjson autoType bypass allows arbitrary code execution during deserialization.

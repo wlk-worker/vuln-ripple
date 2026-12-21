@@ -1,0 +1,91 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "application",
+      "bom-ref": "pkg:maven/com.example/payment-platform@2.1.0",
+      "name": "payment-platform",
+      "version": "2.1.0",
+      "purl": "pkg:maven/com.example/payment-platform@2.1.0"
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "pkg:maven/com.example/auth-sdk@2.0.0",
+      "name": "auth-sdk",
+      "version": "2.0.0",
+      "purl": "pkg:maven/com.example/auth-sdk@2.0.0"
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1",
+      "name": "log4j-core",
+      "version": "2.14.1",
+      "purl": "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1"
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/axios@0.21.1",
+      "name": "axios",
+      "version": "0.21.1",
+      "purl": "pkg:npm/axios@0.21.1"
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/hyper@0.14.18",
+      "name": "hyper",
+      "version": "0.14.18",
+      "purl": "pkg:cargo/hyper@0.14.18"
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/requests@2.30.0",
+      "name": "requests",
+      "version": "2.30.0",
+      "purl": "pkg:pypi/requests@2.30.0"
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pkg:maven/com.example/payment-platform@2.1.0",
+      "dependsOn": [
+        "pkg:maven/com.example/auth-sdk@2.0.0",
+        "pkg:npm/axios@0.21.1",
+        "pkg:cargo/hyper@0.14.18",
+        "pkg:pypi/requests@2.30.0"
+      ]
+    },
+    {
+      "ref": "pkg:maven/com.example/auth-sdk@2.0.0",
+      "dependsOn": [
+        "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1"
+      ]
+    }
+  ],
+  "vulnerabilities": [
+    {
+      "id": "CVE-2021-44228",
+      "description": "Apache Log4j2 JNDI lookup remote code execution vulnerability.",
+      "ratings": [
+        {
+          "score": 10.0,
+          "severity": "critical"
+        }
+      ],
+      "affects": [
+        {
+          "ref": "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1",
+          "versions": [
+            {
+              "version": "2.14.1",
+              "status": "affected"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

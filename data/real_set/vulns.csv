@@ -1,0 +1,19 @@
+cve_id,component_id,cvss_score,severity,fixed_version,description
+CVE-2021-44228,1,10.0,CRITICAL,2.17.1,Apache Log4j2 JNDI lookup remote code execution vulnerability.
+CVE-2022-22965,2,9.8,CRITICAL,5.3.18,Spring Framework RCE via Data Binding on JDK 9+ (Spring4Shell).
+CVE-2022-3602,3,7.5,HIGH,3.0.7,OpenSSL X.509 email address buffer overflow in Punycode decoding.
+CVE-2020-36518,4,7.5,HIGH,2.12.6.1,jackson-databind denial of service via deeply nested JSON.
+CVE-2022-25845,5,9.8,CRITICAL,1.2.83,Fastjson autoType bypass leading to remote code execution.
+CVE-2022-42889,6,9.8,CRITICAL,1.10.0,Apache Commons Text variable interpolation RCE (Text4Shell).
+CVE-2022-1471,7,9.8,CRITICAL,2.0,SnakeYAML Constructor deserialization arbitrary code execution.
+CVE-2021-23337,8,7.2,HIGH,4.17.21,Lodash command injection vulnerability in template function.
+CVE-2021-3749,9,7.5,HIGH,0.21.2,Axios regular expression denial of service in trim function.
+CVE-2021-44906,10,9.8,CRITICAL,1.2.6,Minimist prototype pollution vulnerability.
+CVE-2022-24999,11,7.5,HIGH,4.18.2,Express qs dependency denial of service vulnerability.
+CVE-2022-25883,12,7.5,HIGH,7.5.2,semver regular expression denial of service (ReDoS).
+CVE-2022-25878,13,7.5,HIGH,6.11.3,protobufjs prototype pollution via crafted protobuf definitions.
+CVE-2023-22466,14,7.5,HIGH,1.18.4,Tokio unsoundness in Windows named pipe handling.
+CVE-2022-24713,15,7.5,HIGH,0.14.19,Hyper HTTP request smuggling vulnerability.
+CVE-2023-32681,16,6.1,MEDIUM,2.31.0,Requests Proxy-Authorization header leak on cross-origin redirect.
+CVE-2023-23931,17,7.5,HIGH,39.0.1,Python cryptography memory corruption via Cipher.update_into.
+CVE-2023-44271,18,7.5,HIGH,10.0.0,Pillow uncontrolled resource consumption when drawing text.
