@@ -72,4 +72,17 @@ add_executable(test_graph_engine
 target_link_libraries(test_graph_engine PRIVATE graph_engine)
 add_test(NAME test_graph_engine COMMAND test_graph_engine)
 
-# Targets for Tasks 3-6 will be added below.
+# Task 3: Multi-format SBOM/lockfile parser and SHA-256 auth utility
+add_library(sbom_parser STATIC
+    backend/src/sbom_parser.cpp
+    backend/src/sbom_parser.h
+    backend/src/auth_util.h
+)
+
+add_executable(test_sbom_and_osv
+    backend/tests/test_sbom_and_osv.cpp
+)
+target_link_libraries(test_sbom_and_osv PRIVATE sbom_parser)
+add_test(NAME test_sbom_and_osv COMMAND test_sbom_and_osv)
+
+# Targets for Tasks 4-6 will be added below.
