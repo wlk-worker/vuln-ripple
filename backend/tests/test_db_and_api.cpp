@@ -635,6 +635,34 @@ static void test_http_api_and_rbac(DbManager& db, const std::string& root) {
         CHECK(cli.Delete("/api/vulnerabilities/" + std::to_string(vuln_id), admin_hdr)->status == 200);
         CHECK(cli.Delete("/api/dependencies/" + std::to_string(edge_id), admin_hdr)->status == 200);
         CHECK(cli.Delete("/api/components/" + std::to_string(app_id), admin_hdr)->status == 200);
+
+        // Regression test: exporting a historical scan_id after component deletion (graph reload)
+        // must invalidate stale graph_idx cache and recompute cleanly without crashing or OOB read.
+        {
+            // Re-add vuln on vuln-leaf so the historical scan still has a valid source vertex
+            nlohmann::json vuln_readd = {
+                {"project", "npm_test"},
+                {"component_id", lib_id},
+                {"cve_id", "CVE-2026-9999"},
+                {"cvss_score", 9.8},
+                {"severity", "CRITICAL"},
+                {"fixed_version", "1.0.0"},
+                {"description", "Synthetic test flaw"}
+            };
+            CHECK(cli.Post("/api/vulnerabilities", admin_hdr, vuln_readd.dump(), "application/json")->status == 200);
+
+            std::string url = "/api/analyze/export?scan_id=" + std::to_string(npm_scan_id) + "&token=" + admin_token;
+            auto res_after = cli.Get(url);
+            CHECK(res_after != nullptr && res_after->status == 200);
+            const std::string& csv_after = res_after->body;
+            CHECK(csv_after.size() > 3);
+            CHECK(static_cast<unsigned char>(csv_after[0]) == 0xEF &&
+                  static_cast<unsigned char>(csv_after[1]) == 0xBB &&
+                  static_cast<unsigned char>(csv_after[2]) == 0xBF);
+            CHECK(csv_after.find("vuln-leaf") != std::string::npos);
+            CHECK(csv_after.find("edge-svc") == std::string::npos);
+        }
+
         CHECK(cli.Delete("/api/projects/npm_test", admin_hdr)->status == 200);
     }
 

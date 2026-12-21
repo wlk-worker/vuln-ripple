@@ -188,6 +188,15 @@ bool ApiServer::reload_all_graphs(std::string* err) {
         graph_destroy(kv.second);
     }
     graphs_ = std::move(new_graphs);
+    // Invalidate all cached PropagationReports because vertex graph_idx values change after reload
+    scan_cache_.clear();
+    for (auto lit = latest_scan_by_project_.begin(); lit != latest_scan_by_project_.end();) {
+        if (graphs_.find(lit->first) == graphs_.end()) {
+            lit = latest_scan_by_project_.erase(lit);
+        } else {
+            ++lit;
+        }
+    }
     return true;
 }
 
@@ -202,6 +211,14 @@ bool ApiServer::reload_project_graph(const std::string& project_key, std::string
         graph_destroy(it->second);
     }
     graphs_[project_key] = g;
+    // Invalidate cached PropagationReports for this project because graph_idx values may shift
+    for (auto sit = scan_cache_.begin(); sit != scan_cache_.end();) {
+        if (sit->second.project_key == project_key) {
+            sit = scan_cache_.erase(sit);
+        } else {
+            ++sit;
+        }
+    }
     return true;
 }
 
@@ -1027,7 +1044,11 @@ void ApiServer::setup_routes() {
             oss << u8"组件ID,组件名称,当前版本,生态,风险状态,传播跳数,最短暴露链,关联CVE,建议修复版本\r\n";
 
             for (const auto* nr : affected) {
-                const ComponentVertex& v = g->vertices[nr->graph_idx];
+                const int vidx = graph_find_by_db_id(g, nr->db_id);
+                if (vidx < 0 || vidx >= g->num_vertices) {
+                    continue;
+                }
+                const ComponentVertex& v = g->vertices[vidx];
                 const std::vector<int> path_ids = graph_reconstruct_shortest_path(rep, v.db_id);
                 std::string chain;
                 for (size_t i = 0; i < path_ids.size(); ++i) {
