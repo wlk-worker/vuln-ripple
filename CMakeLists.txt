@@ -109,11 +109,22 @@ add_library(db_manager STATIC
 )
 target_link_libraries(db_manager PUBLIC graph_engine sbom_parser osv_client "${MYSQL_LIBRARY}")
 
+# Task 6: RESTful API server and main executable
+add_library(api_server STATIC
+    backend/src/api_server.cpp
+    backend/src/api_server.h
+)
+target_link_libraries(api_server PUBLIC db_manager ws2_32)
+
 add_executable(test_db_and_api
     backend/tests/test_db_and_api.cpp
 )
-target_link_libraries(test_db_and_api PRIVATE db_manager "${MYSQL_LIBRARY}")
+target_link_libraries(test_db_and_api PRIVATE api_server db_manager "${MYSQL_LIBRARY}")
 vulnripple_copy_mysql_dll(test_db_and_api)
 add_test(NAME test_db_and_api COMMAND test_db_and_api)
 
-# Target for Task 6 will be added below.
+add_executable(vuln_ripple
+    backend/src/main.cpp
+)
+target_link_libraries(vuln_ripple PRIVATE api_server)
+vulnripple_copy_mysql_dll(vuln_ripple)

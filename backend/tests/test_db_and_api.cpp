@@ -1,3 +1,4 @@
+#include "api_server.h"
 #include "auth_util.h"
 #include "db_manager.h"
 #include "graph_engine.h"
@@ -11,9 +12,11 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <mysql.h>
+#include "httplib.h"
 #include "json.hpp"
 
 // Always evaluates expr even in Release (NDEBUG) builds.
@@ -346,6 +349,304 @@ static void test_batch_import_performance(DbManager& db) {
               << sbom.dependencies.size() << " edges)" << std::endl;
 }
 
+static std::string read_text_file(const std::string& path) {
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs.is_open()) {
+        std::cerr << "[FAIL] Unable to open file: " << path << std::endl;
+        std::exit(1);
+    }
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    return oss.str();
+}
+
+static void test_http_api_and_rbac(DbManager& db, const std::string& root) {
+    ApiServer server(db, root + "/frontend");
+    std::string err;
+    CHECK(server.reload_all_graphs(&err));
+    server.setup_routes();
+
+    const int port = server.bind_to_any_port("127.0.0.1");
+    CHECK(port > 0);
+    std::thread server_thread([&server]() {
+        server.listen_after_bind();
+    });
+
+    // Give the server thread a brief moment to enter the accept loop
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    httplib::Client cli("127.0.0.1", port);
+    cli.set_connection_timeout(5, 0);
+    cli.set_read_timeout(10, 0);
+
+    // 1. Unauthorized access must return 401
+    {
+        auto res = cli.Get("/api/projects");
+        CHECK(res != nullptr);
+        CHECK(res->status == 401);
+        auto j = nlohmann::json::parse(res->body);
+        CHECK(j["code"].get<int>() == 401);
+    }
+
+    // 2. Login as analyst (ANALYST role)
+    std::string analyst_token;
+    {
+        nlohmann::json body = {{"username", "analyst"}, {"password", "123456"}};
+        auto res = cli.Post("/api/auth/login", body.dump(), "application/json");
+        CHECK(res != nullptr && res->status == 200);
+        auto j = nlohmann::json::parse(res->body);
+        CHECK(j["code"].get<int>() == 200);
+        CHECK(j["data"]["role"].get<std::string>() == "ANALYST");
+        analyst_token = j["data"]["token"].get<std::string>();
+        CHECK(!analyst_token.empty());
+    }
+    httplib::Headers analyst_hdr = {{"Authorization", "Bearer " + analyst_token}};
+
+    // analyst GET /api/auth/me
+    {
+        auto res = cli.Get("/api/auth/me", analyst_hdr);
+        CHECK(res != nullptr && res->status == 200);
+        auto j = nlohmann::json::parse(res->body);
+        CHECK(j["data"]["username"].get<std::string>() == "analyst");
+        CHECK(j["data"]["role"].get<std::string>() == "ANALYST");
+    }
+
+    // analyst GET /api/graph/global?project=demo
+    {
+        auto res = cli.Get("/api/graph/global?project=demo", analyst_hdr);
+        CHECK(res != nullptr && res->status == 200);
+        auto j = nlohmann::json::parse(res->body);
+        CHECK(j["code"].get<int>() == 200);
+        CHECK(j["data"]["project"].get<std::string>() == "demo");
+        CHECK(j["data"]["nodes"].is_array() && !j["data"]["nodes"].empty());
+        CHECK(j["data"]["links"].is_array() && !j["data"]["links"].empty());
+        // Verify edge orientation contract: source == dep_dst_id, target == dep_src_id
+        const auto& l0 = j["data"]["links"][0];
+        CHECK(l0["source"].get<int>() == l0["dep_dst_id"].get<int>());
+        CHECK(l0["target"].get<int>() == l0["dep_src_id"].get<int>());
+        CHECK(l0["is_propagation_edge"].get<bool>() == false);
+    }
+
+    // analyst POST /api/analyze/propagate
+    int demo_scan_id = 0;
+    {
+        nlohmann::json body = {
+            {"project", "demo"},
+            {"query_type", "cve"},
+            {"query_value", "CVE-2021-44228"},
+            {"prune_dev", true}
+        };
+        auto res = cli.Post("/api/analyze/propagate", analyst_hdr, body.dump(), "application/json");
+        CHECK(res != nullptr && res->status == 200);
+        auto j = nlohmann::json::parse(res->body);
+        CHECK(j["code"].get<int>() == 200);
+        demo_scan_id = j["data"]["scan_id"].get<int>();
+        CHECK(demo_scan_id > 0);
+        CHECK(j["data"]["nodes"].is_array() && !j["data"]["nodes"].empty());
+        CHECK(j["data"]["remediation_plan"]["topo_levels"].is_array() &&
+              !j["data"]["remediation_plan"]["topo_levels"].empty());
+        CHECK(j["data"]["top_k_hubs"].is_array() && !j["data"]["top_k_hubs"].empty());
+    }
+
+    // analyst MUST be blocked (403) on write/delete endpoints
+    {
+        nlohmann::json comp_body = {
+            {"project", "demo"}, {"name", "evil"}, {"version", "1.0.0"}, {"ecosystem", "npm"}
+        };
+        auto r1 = cli.Post("/api/components", analyst_hdr, comp_body.dump(), "application/json");
+        CHECK(r1 != nullptr && r1->status == 403);
+        CHECK(nlohmann::json::parse(r1->body)["code"].get<int>() == 403);
+
+        auto r2 = cli.Delete("/api/projects/demo", analyst_hdr);
+        CHECK(r2 != nullptr && r2->status == 403);
+        CHECK(nlohmann::json::parse(r2->body)["code"].get<int>() == 403);
+    }
+
+    // analyst CAN run benchmark (requires login, allowed for ADMIN & ANALYST)
+    {
+        nlohmann::json body = {{"scales", nlohmann::json::array({200, 400})}};
+        auto res = cli.Post("/api/benchmark/run", analyst_hdr, body.dump(), "application/json");
+        CHECK(res != nullptr && res->status == 200);
+        auto j = nlohmann::json::parse(res->body);
+        CHECK(j["code"].get<int>() == 200);
+        CHECK(j["data"].is_array() && j["data"].size() == 2);
+        CHECK(j["data"][0]["scale_v"].get<int>() == 200);
+    }
+
+    // 3. Login as admin (ADMIN role)
+    std::string admin_token;
+    {
+        nlohmann::json body = {{"username", "admin"}, {"password", "admin123"}};
+        auto res = cli.Post("/api/auth/login", body.dump(), "application/json");
+        CHECK(res != nullptr && res->status == 200);
+        auto j = nlohmann::json::parse(res->body);
+        CHECK(j["code"].get<int>() == 200);
+        CHECK(j["data"]["role"].get<std::string>() == "ADMIN");
+        admin_token = j["data"]["token"].get<std::string>();
+        CHECK(!admin_token.empty());
+    }
+    httplib::Headers admin_hdr = {{"Authorization", "Bearer " + admin_token}};
+
+    // admin cannot delete built-in demo (400)
+    {
+        auto res = cli.Delete("/api/projects/demo", admin_hdr);
+        CHECK(res != nullptr && res->status == 400);
+        CHECK(nlohmann::json::parse(res->body)["code"].get<int>() == 400);
+    }
+
+    // admin multipart import sample-package-lock.json -> npm_test
+    const std::string sample_lock = read_text_file(root + "/data/samples/sample-package-lock.json");
+    {
+        httplib::MultipartFormDataItems items = {
+            {"project_key", "npm_test", "", "text/plain"},
+            {"name", "NPM Test Project", "", "text/plain"},
+            {"description", "Imported via multipart test", "", "text/plain"},
+            {"overwrite", "true", "", "text/plain"},
+            {"file", sample_lock, "package-lock.json", "application/json"}
+        };
+        auto res = cli.Post("/api/projects/import", admin_hdr, items);
+        CHECK(res != nullptr && res->status == 200);
+        auto j = nlohmann::json::parse(res->body);
+        CHECK(j["code"].get<int>() == 200);
+        CHECK(j["data"]["project_key"].get<std::string>() == "npm_test");
+        CHECK(j["data"]["source_type"].get<std::string>() == "NPM_LOCK");
+        CHECK(j["data"]["comp_count"].get<int>() > 0);
+    }
+
+    // Verify npm_test appears in GET /api/projects
+    {
+        auto res = cli.Get("/api/projects", admin_hdr);
+        CHECK(res != nullptr && res->status == 200);
+        auto j = nlohmann::json::parse(res->body);
+        bool found = false;
+        for (const auto& p : j["data"]) {
+            if (p["project_key"].get<std::string>() == "npm_test") {
+                found = true;
+                break;
+            }
+        }
+        CHECK(found);
+    }
+
+    // Manual add component + dependency + vulnerability on npm_test
+    int app_id = 0, lib_id = 0, edge_id = 0, vuln_id = 0;
+    {
+        nlohmann::json c1 = {{"project", "npm_test"}, {"name", "edge-svc"}, {"version", "1.0.0"}, {"ecosystem", "npm"}};
+        auto r1 = cli.Post("/api/components", admin_hdr, c1.dump(), "application/json");
+        CHECK(r1 != nullptr && r1->status == 200);
+        app_id = nlohmann::json::parse(r1->body)["data"]["id"].get<int>();
+
+        nlohmann::json c2 = {{"project", "npm_test"}, {"name", "vuln-leaf"}, {"version", "0.9.0"}, {"ecosystem", "npm"}};
+        auto r2 = cli.Post("/api/components", admin_hdr, c2.dump(), "application/json");
+        CHECK(r2 != nullptr && r2->status == 200);
+        lib_id = nlohmann::json::parse(r2->body)["data"]["id"].get<int>();
+        CHECK(app_id > 0 && lib_id > 0);
+
+        nlohmann::json dep = {{"project", "npm_test"}, {"src_id", app_id}, {"dst_id", lib_id}, {"dep_scope", "RUNTIME"}};
+        auto r3 = cli.Post("/api/dependencies", admin_hdr, dep.dump(), "application/json");
+        CHECK(r3 != nullptr && r3->status == 200);
+        edge_id = nlohmann::json::parse(r3->body)["data"]["id"].get<int>();
+        CHECK(edge_id > 0);
+
+        nlohmann::json vuln = {
+            {"project", "npm_test"},
+            {"component_id", lib_id},
+            {"cve_id", "CVE-2026-9999"},
+            {"cvss_score", 9.8},
+            {"severity", "CRITICAL"},
+            {"fixed_version", "1.0.0"},
+            {"description", "Synthetic test flaw"}
+        };
+        auto r4 = cli.Post("/api/vulnerabilities", admin_hdr, vuln.dump(), "application/json");
+        CHECK(r4 != nullptr && r4->status == 200);
+        vuln_id = nlohmann::json::parse(r4->body)["data"]["id"].get<int>();
+        CHECK(vuln_id > 0);
+    }
+
+    // Propagation trace on npm_test
+    int npm_scan_id = 0;
+    {
+        nlohmann::json body = {
+            {"project", "npm_test"},
+            {"query_type", "cve"},
+            {"query_value", "CVE-2026-9999"},
+            {"prune_dev", true}
+        };
+        auto res = cli.Post("/api/analyze/propagate", admin_hdr, body.dump(), "application/json");
+        CHECK(res != nullptr && res->status == 200);
+        auto j = nlohmann::json::parse(res->body);
+        CHECK(j["code"].get<int>() == 200);
+        npm_scan_id = j["data"]["scan_id"].get<int>();
+        CHECK(npm_scan_id > 0);
+        CHECK(j["data"]["summary"]["direct_cnt"].get<int>() >= 1);
+    }
+
+    // Shortest path query (with and without explicit scan_id)
+    {
+        std::string url = "/api/analyze/path?project=npm_test&target_id=" + std::to_string(app_id) +
+                          "&scan_id=" + std::to_string(npm_scan_id);
+        auto res = cli.Get(url, admin_hdr);
+        CHECK(res != nullptr && res->status == 200);
+        auto j = nlohmann::json::parse(res->body);
+        CHECK(j["code"].get<int>() == 200);
+        CHECK(j["data"]["hop_count"].get<int>() == 1);
+        CHECK(j["data"]["path_node_ids"].size() == 2);
+        CHECK(j["data"]["path_node_ids"][0].get<int>() == lib_id);
+        CHECK(j["data"]["path_node_ids"][1].get<int>() == app_id);
+        CHECK(j["data"]["path_edge_ids"].size() == 1);
+        CHECK(j["data"]["path_edge_ids"][0].get<int>() == edge_id);
+    }
+
+    // UTF-8 BOM CSV export via ?token= query param
+    {
+        std::string url = "/api/analyze/export?scan_id=" + std::to_string(npm_scan_id) + "&token=" + admin_token;
+        auto res = cli.Get(url);
+        CHECK(res != nullptr && res->status == 200);
+        const std::string& csv = res->body;
+        CHECK(csv.size() > 3);
+        CHECK(static_cast<unsigned char>(csv[0]) == 0xEF &&
+              static_cast<unsigned char>(csv[1]) == 0xBB &&
+              static_cast<unsigned char>(csv[2]) == 0xBF);
+        CHECK(csv.find("vuln-leaf") != std::string::npos);
+        CHECK(csv.find("edge-svc") != std::string::npos);
+        CHECK(csv.find("CVE-2026-9999") != std::string::npos);
+    }
+
+    // Scan history & JSON import + cleanup
+    {
+        auto res = cli.Get("/api/scans?project=npm_test", admin_hdr);
+        CHECK(res != nullptr && res->status == 200);
+        auto j = nlohmann::json::parse(res->body);
+        CHECK(j["data"].is_array() && !j["data"].empty());
+
+        nlohmann::json json_imp = {
+            {"project_key", "json_test"},
+            {"name", "JSON Import Test"},
+            {"overwrite", true},
+            {"filename", "package-lock.json"},
+            {"content", sample_lock}
+        };
+        auto r_imp = cli.Post("/api/projects/import", admin_hdr, json_imp.dump(), "application/json");
+        CHECK(r_imp != nullptr && r_imp->status == 200);
+        CHECK(nlohmann::json::parse(r_imp->body)["data"]["project_key"].get<std::string>() == "json_test");
+        auto r_del_j = cli.Delete("/api/projects/json_test", admin_hdr);
+        CHECK(r_del_j != nullptr && r_del_j->status == 200);
+
+        CHECK(cli.Delete("/api/vulnerabilities/" + std::to_string(vuln_id), admin_hdr)->status == 200);
+        CHECK(cli.Delete("/api/dependencies/" + std::to_string(edge_id), admin_hdr)->status == 200);
+        CHECK(cli.Delete("/api/components/" + std::to_string(app_id), admin_hdr)->status == 200);
+        CHECK(cli.Delete("/api/projects/npm_test", admin_hdr)->status == 200);
+    }
+
+    server.stop();
+    if (server_thread.joinable()) {
+        server_thread.join();
+    }
+
+    std::cout << "[PASS] test_http_api_and_rbac (demo_scan_id=" << demo_scan_id
+              << ", npm_scan_id=" << npm_scan_id << ")" << std::endl;
+}
+
 int main() {
     const std::string root = find_repo_root();
     const DbConfig cfg = load_test_db_config(root);
@@ -359,11 +660,12 @@ int main() {
         test_db_utf8_and_quote_escaping(db);
         test_crud_osv_and_scans(db);
         test_batch_import_performance(db);
+        test_http_api_and_rbac(db, root);
     }
 
     // Clean up temporary test database
     exec_raw_admin_sql(cfg, "DROP DATABASE IF EXISTS `ssc_vuln_platform_test`");
 
-    std::cout << "ALL DB TESTS PASSED" << std::endl;
+    std::cout << "ALL DB AND API TESTS PASSED" << std::endl;
     return 0;
 }
