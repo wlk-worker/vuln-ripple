@@ -48,7 +48,7 @@ set(VULNRIPPLE_SYS_LIBS ws2_32 winhttp)
 
 enable_testing()
 
-# Helper macro to copy libmysql.dll next to compiled executables on Windows
+# Helper macro to copy libmysql.dll (and MySQL 9.6 OpenSSL sibling DLLs) next to compiled executables on Windows
 function(vulnripple_copy_mysql_dll target_name)
     if(WIN32 AND EXISTS "${MYSQL_DLL}")
         add_custom_command(TARGET ${target_name} POST_BUILD
@@ -57,6 +57,16 @@ function(vulnripple_copy_mysql_dll target_name)
                 "$<TARGET_FILE_DIR:${target_name}>/libmysql.dll"
             COMMENT "Copying libmysql.dll to $<TARGET_FILE_DIR:${target_name}>"
         )
+        foreach(_ssl_dll libssl-3-x64.dll libcrypto-3-x64.dll)
+            if(EXISTS "${MYSQL_ROOT}/bin/${_ssl_dll}")
+                add_custom_command(TARGET ${target_name} POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${MYSQL_ROOT}/bin/${_ssl_dll}"
+                        "$<TARGET_FILE_DIR:${target_name}>/${_ssl_dll}"
+                    COMMENT "Copying ${_ssl_dll} to $<TARGET_FILE_DIR:${target_name}>"
+                )
+            endif()
+        endforeach()
     endif()
 endfunction()
 
@@ -92,4 +102,18 @@ add_executable(test_sbom_and_osv
 target_link_libraries(test_sbom_and_osv PRIVATE sbom_parser osv_client)
 add_test(NAME test_sbom_and_osv COMMAND test_sbom_and_osv)
 
-# Targets for Tasks 5-6 will be added below.
+# Task 5: MySQL persistence layer and memory graph sync
+add_library(db_manager STATIC
+    backend/src/db_manager.cpp
+    backend/src/db_manager.h
+)
+target_link_libraries(db_manager PUBLIC graph_engine sbom_parser osv_client "${MYSQL_LIBRARY}")
+
+add_executable(test_db_and_api
+    backend/tests/test_db_and_api.cpp
+)
+target_link_libraries(test_db_and_api PRIVATE db_manager "${MYSQL_LIBRARY}")
+vulnripple_copy_mysql_dll(test_db_and_api)
+add_test(NAME test_db_and_api COMMAND test_db_and_api)
+
+# Target for Task 6 will be added below.
