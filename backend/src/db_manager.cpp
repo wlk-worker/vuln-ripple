@@ -1206,6 +1206,25 @@ bool DbManager::add_dependency(const std::string& project_key, int src_id, int d
         set_err(err, "Project not found: " + project_key);
         return false;
     }
+    {
+        const std::string check_sql =
+            "SELECT COUNT(*) FROM components WHERE project_id = " + std::to_string(project_id) +
+            " AND id IN (" + std::to_string(src_id) + "," + std::to_string(dst_id) + ")";
+        MYSQL_RES* cres = query_store(mysql, check_sql, err);
+        if (!cres) {
+            return false;
+        }
+        int found = 0;
+        MYSQL_ROW row = mysql_fetch_row(cres);
+        if (row && row[0]) {
+            found = safe_int(row[0]);
+        }
+        mysql_free_result(cres);
+        if (found != 2) {
+            set_err(err, "Source and destination components must exist in project: " + project_key);
+            return false;
+        }
+    }
     const std::string scope = (to_upper_ascii(dep_scope) == "DEV") ? "DEV" : "RUNTIME";
     const std::string sql =
         "INSERT INTO dependencies (project_id, src_id, dst_id, dep_scope) VALUES (" +
@@ -1304,6 +1323,21 @@ bool DbManager::add_vulnerability(const std::string& project_key, int comp_id, c
     if (project_id <= 0) {
         set_err(err, "Project not found: " + project_key);
         return false;
+    }
+    {
+        const std::string check_sql =
+            "SELECT id FROM components WHERE project_id = " + std::to_string(project_id) +
+            " AND id = " + std::to_string(comp_id) + " LIMIT 1";
+        MYSQL_RES* cres = query_store(mysql, check_sql, err);
+        if (!cres) {
+            return false;
+        }
+        const bool exists = (mysql_fetch_row(cres) != nullptr);
+        mysql_free_result(cres);
+        if (!exists) {
+            set_err(err, "Component does not exist in project: " + project_key);
+            return false;
+        }
     }
     const double score = std::max(0.0, std::min(10.0, cvss));
     const std::string severity = normalize_severity(sev, score);

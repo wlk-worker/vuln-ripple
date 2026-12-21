@@ -165,10 +165,10 @@
         }
       },
       legend: {
-        bottom: 6,
+        bottom: 4,
         textStyle: { color: '#475569', fontSize: 12 }
       },
-      grid: { left: 60, right: 24, top: 48, bottom: 52 },
+      grid: { left: 60, right: 24, top: 48, bottom: 72 },
       xAxis: {
         type: 'category',
         name: '顶点数 V',
@@ -181,6 +181,7 @@
       },
       yAxis: {
         type: 'log',
+        min: 0.05,
         name: '内存占用 (MB, 对数)',
         nameTextStyle: { color: '#64748b', fontSize: 11 },
         axisLabel: { color: '#475569', fontSize: 11 },
@@ -243,10 +244,10 @@
         }
       },
       legend: {
-        bottom: 6,
+        bottom: 4,
         textStyle: { color: '#475569', fontSize: 12 }
       },
-      grid: { left: 64, right: 24, top: 48, bottom: 52 },
+      grid: { left: 64, right: 24, top: 48, bottom: 72 },
       xAxis: {
         type: 'category',
         name: '顶点数 V',

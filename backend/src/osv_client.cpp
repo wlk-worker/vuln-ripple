@@ -488,7 +488,11 @@ OsvMatchedVuln parse_osv_vuln_detail_json(const std::string& detail_json,
         desc = trim_copy(doc["details"].get<std::string>());
     }
     if (desc.size() > 512) {
-        desc.resize(512);
+        size_t len = 512;
+        while (len > 0 && (static_cast<unsigned char>(desc[len]) & 0xC0) == 0x80) {
+            --len;
+        }
+        desc.resize(len);
     }
     out.description = std::move(desc);
 

@@ -256,6 +256,20 @@ static void test_crud_osv_and_scans(DbManager& db) {
     CHECK(v1 > 0);
     CHECK(db.list_vulnerabilities("crud_test", "CVE-2024-1111").size() == 1);
 
+    // Cross-project component ownership validation must reject foreign component IDs
+    {
+        auto demo_comps = db.list_components("demo", "", 1, 1, nullptr);
+        CHECK(demo_comps["items"].size() == 1);
+        const int demo_comp_id = demo_comps["items"][0]["id"].get<int>();
+        int bad_edge = 0, bad_vuln = 0;
+        std::string xerr;
+        CHECK(!db.add_dependency("crud_test", c1, demo_comp_id, "RUNTIME", &bad_edge, &xerr));
+        CHECK(!xerr.empty());
+        xerr.clear();
+        CHECK(!db.add_vulnerability("crud_test", demo_comp_id, "CVE-2024-9998", 7.0, "HIGH", "", "cross-project", &bad_vuln, &xerr));
+        CHECK(!xerr.empty());
+    }
+
     // OSV query items & idempotent upsert
     auto osv_items = db.get_project_osv_items("crud_test");
     CHECK(osv_items.size() == 2);
@@ -429,6 +443,7 @@ static void test_http_api_and_rbac(DbManager& db, const std::string& root) {
 
     // analyst POST /api/analyze/propagate
     int demo_scan_id = 0;
+    int analyst_affected_id = 0;
     {
         nlohmann::json body = {
             {"project", "demo"},
@@ -443,9 +458,34 @@ static void test_http_api_and_rbac(DbManager& db, const std::string& root) {
         demo_scan_id = j["data"]["scan_id"].get<int>();
         CHECK(demo_scan_id > 0);
         CHECK(j["data"]["nodes"].is_array() && !j["data"]["nodes"].empty());
+        for (const auto& nd : j["data"]["nodes"]) {
+            if (nd["depth"].get<int>() >= 1) {
+                analyst_affected_id = nd["id"].get<int>();
+                break;
+            }
+        }
+        CHECK(analyst_affected_id > 0);
         CHECK(j["data"]["remediation_plan"]["topo_levels"].is_array() &&
               !j["data"]["remediation_plan"]["topo_levels"].empty());
         CHECK(j["data"]["top_k_hubs"].is_array() && !j["data"]["top_k_hubs"].empty());
+    }
+
+    // Query-token restriction: ?token= rejected on non-export endpoints, allowed on /api/analyze/export
+    {
+        auto r_proj = cli.Get("/api/projects?token=" + analyst_token);
+        CHECK(r_proj != nullptr && r_proj->status == 401);
+
+        auto r_exp = cli.Get("/api/analyze/export?scan_id=" + std::to_string(demo_scan_id) + "&token=" + analyst_token);
+        CHECK(r_exp != nullptr && r_exp->status == 200);
+    }
+
+    // Omitted scan_id on GET /api/analyze/path resolves analyst's own latest scan for the project
+    {
+        auto r_path = cli.Get("/api/analyze/path?project=demo&target_id=" + std::to_string(analyst_affected_id), analyst_hdr);
+        CHECK(r_path != nullptr && r_path->status == 200);
+        auto j = nlohmann::json::parse(r_path->body);
+        CHECK(j["code"].get<int>() == 200);
+        CHECK(j["data"]["hop_count"].get<int>() >= 1);
     }
 
     // analyst MUST be blocked (403) on write/delete endpoints
@@ -595,6 +635,19 @@ static void test_http_api_and_rbac(DbManager& db, const std::string& root) {
         CHECK(j["data"]["path_node_ids"][1].get<int>() == app_id);
         CHECK(j["data"]["path_edge_ids"].size() == 1);
         CHECK(j["data"]["path_edge_ids"][0].get<int>() == edge_id);
+    }
+
+    // Cross-user scan authorization (IDOR): analyst cannot read/export admin's scan_id (403)
+    {
+        auto r_exp_idor = cli.Get("/api/analyze/export?scan_id=" + std::to_string(npm_scan_id), analyst_hdr);
+        CHECK(r_exp_idor != nullptr && r_exp_idor->status == 403);
+        CHECK(nlohmann::json::parse(r_exp_idor->body)["code"].get<int>() == 403);
+
+        std::string path_url = "/api/analyze/path?project=npm_test&target_id=" + std::to_string(app_id) +
+                               "&scan_id=" + std::to_string(npm_scan_id);
+        auto r_path_idor = cli.Get(path_url, analyst_hdr);
+        CHECK(r_path_idor != nullptr && r_path_idor->status == 403);
+        CHECK(nlohmann::json::parse(r_path_idor->body)["code"].get<int>() == 403);
     }
 
     // UTF-8 BOM CSV export via ?token= query param

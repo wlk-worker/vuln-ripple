@@ -33,11 +33,14 @@ public:
 private:
     struct CachedScan {
         std::string project_key;
+        int operator_id = 0;
         PropagationReport report;
     };
 
     DependencyGraph* get_graph_locked(const std::string& project_key) const;
-    bool ensure_scan_cached_locked(int scan_id, std::string* out_project_key, PropagationReport* out_report, std::string* err);
+    bool ensure_scan_cached_locked(int scan_id, std::string* out_project_key,
+                                   int* out_operator_id, PropagationReport* out_report,
+                                   std::string* err);
 
     DbManager& db_;
     std::string frontend_dir_;
@@ -48,4 +51,5 @@ private:
     std::map<std::string, DependencyGraph*> graphs_;
     std::map<int, CachedScan> scan_cache_;
     std::map<std::string, int> latest_scan_by_project_;
+    std::map<std::string, int> latest_scan_by_project_user_;
 };

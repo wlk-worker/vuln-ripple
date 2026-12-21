@@ -741,7 +741,7 @@
                     </thead>
                     <tbody>
                       <tr v-for="v in vulns" :key="v.id">
-                        <td class="mono" style="font-weight:600;color:#dc2626;">{{ v.cve_id }}</td>
+                        <td class="mono" style="font-weight:600;color:#dc2626;white-space:nowrap;">{{ v.cve_id }}</td>
                         <td class="mono">{{ v.component_label }}</td>
                         <td><span class="badge badge-slate">{{ v.ecosystem }}</span></td>
                         <td class="mono">{{ Number(v.cvss_score || 0).toFixed(1) }}</td>

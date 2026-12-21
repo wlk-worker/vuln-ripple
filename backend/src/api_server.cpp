@@ -197,6 +197,15 @@ bool ApiServer::reload_all_graphs(std::string* err) {
             ++lit;
         }
     }
+    for (auto lit = latest_scan_by_project_user_.begin(); lit != latest_scan_by_project_user_.end();) {
+        const size_t colon = lit->first.rfind(':');
+        const std::string proj = (colon == std::string::npos) ? lit->first : lit->first.substr(0, colon);
+        if (graphs_.find(proj) == graphs_.end()) {
+            lit = latest_scan_by_project_user_.erase(lit);
+        } else {
+            ++lit;
+        }
+    }
     return true;
 }
 
@@ -223,10 +232,12 @@ bool ApiServer::reload_project_graph(const std::string& project_key, std::string
 }
 
 bool ApiServer::ensure_scan_cached_locked(int scan_id, std::string* out_project_key,
-                                          PropagationReport* out_report, std::string* err) {
+                                          int* out_operator_id, PropagationReport* out_report,
+                                          std::string* err) {
     auto it = scan_cache_.find(scan_id);
     if (it != scan_cache_.end()) {
         if (out_project_key) *out_project_key = it->second.project_key;
+        if (out_operator_id) *out_operator_id = it->second.operator_id;
         if (out_report) *out_report = it->second.report;
         return true;
     }
@@ -245,16 +256,18 @@ bool ApiServer::ensure_scan_cached_locked(int scan_id, std::string* out_project_
 
     PropagationReport rep;
     if (!graph_analyze_propagation(g, row.query_type.c_str(), row.query_target.c_str(),
-                                   row.prune_dev, 5, &rep, err)) {
+                                   row.prune_dev, 10, &rep, err)) {
         return false;
     }
 
     CachedScan cached;
     cached.project_key = row.project_key;
+    cached.operator_id = row.operator_id;
     cached.report = rep;
     scan_cache_[scan_id] = std::move(cached);
 
     if (out_project_key) *out_project_key = row.project_key;
+    if (out_operator_id) *out_operator_id = row.operator_id;
     if (out_report) *out_report = rep;
     return true;
 }
@@ -272,13 +285,14 @@ void ApiServer::setup_routes() {
         }
     });
 
-    // Helper: authenticate request via Authorization: Bearer <token> or ?token=<token>
+    // Helper: authenticate request via Authorization: Bearer <token> (and ?token=<token> only when explicitly allowed)
     auto require_auth = [this](const httplib::Request& req, httplib::Response& res,
-                               AuthSession* out_session, bool admin_only = false) -> bool {
+                               AuthSession* out_session, bool admin_only = false,
+                               bool allow_query_token = false) -> bool {
         std::string token;
         if (req.has_header("Authorization")) {
             token = req.get_header_value("Authorization");
-        } else if (req.has_param("token")) {
+        } else if (allow_query_token && req.has_param("token")) {
             token = req.get_param_value("token");
         }
         AuthSession session;
@@ -495,6 +509,14 @@ void ApiServer::setup_routes() {
                 graphs_.erase(it);
             }
             latest_scan_by_project_.erase(key);
+            const std::string user_prefix = key + ":";
+            for (auto lit = latest_scan_by_project_user_.begin(); lit != latest_scan_by_project_user_.end();) {
+                if (lit->first.rfind(user_prefix, 0) == 0) {
+                    lit = latest_scan_by_project_user_.erase(lit);
+                } else {
+                    ++lit;
+                }
+            }
             for (auto sit = scan_cache_.begin(); sit != scan_cache_.end();) {
                 if (sit->second.project_key == key) {
                     sit = scan_cache_.erase(sit);
@@ -830,7 +852,7 @@ void ApiServer::setup_routes() {
                 return;
             }
             if (!graph_analyze_propagation(g, query_type.c_str(), query_value.c_str(),
-                                           prune_dev, 5, &rep, &err)) {
+                                           prune_dev, 10, &rep, &err)) {
                 send_json_err(res, 404, err.empty() ? "Propagation analysis failed" : err);
                 return;
             }
@@ -870,8 +892,9 @@ void ApiServer::setup_routes() {
 
             scan_id = db_.insert_scan_record(project, query_type, query_value, prune_dev, rep, session.user_id);
             if (scan_id > 0) {
-                scan_cache_[scan_id] = CachedScan{project, rep};
+                scan_cache_[scan_id] = CachedScan{project, session.user_id, rep};
                 latest_scan_by_project_[project] = scan_id;
+                latest_scan_by_project_user_[project + ":" + std::to_string(session.user_id)] = scan_id;
             }
         }
 
@@ -942,19 +965,33 @@ void ApiServer::setup_routes() {
 
         std::lock_guard<std::mutex> lock(mu_);
         if (!has_scan_id) {
-            auto lit = latest_scan_by_project_.find(project_param);
-            if (lit == latest_scan_by_project_.end()) {
+            const std::string user_key = project_param + ":" + std::to_string(session.user_id);
+            auto ulit = latest_scan_by_project_user_.find(user_key);
+            if (ulit != latest_scan_by_project_user_.end()) {
+                scan_id = ulit->second;
+            } else if (session.role == "ADMIN") {
+                auto lit = latest_scan_by_project_.find(project_param);
+                if (lit == latest_scan_by_project_.end()) {
+                    send_json_err(res, 404, "No cached scan found for project: " + project_param);
+                    return;
+                }
+                scan_id = lit->second;
+            } else {
                 send_json_err(res, 404, "No cached scan found for project: " + project_param);
                 return;
             }
-            scan_id = lit->second;
         }
 
         std::string scan_project;
+        int scan_operator_id = 0;
         PropagationReport rep;
         std::string err;
-        if (!ensure_scan_cached_locked(scan_id, &scan_project, &rep, &err)) {
+        if (!ensure_scan_cached_locked(scan_id, &scan_project, &scan_operator_id, &rep, &err)) {
             send_json_err(res, 404, err);
+            return;
+        }
+        if (session.role != "ADMIN" && scan_operator_id != session.user_id) {
+            send_json_err(res, 403, "Forbidden: scan belongs to another user");
             return;
         }
         const DependencyGraph* g = get_graph_locked(scan_project);
@@ -999,7 +1036,7 @@ void ApiServer::setup_routes() {
     // 19. GET /api/analyze/export?scan_id=15 (Bearer header OR ?token=...)
     svr_->Get("/api/analyze/export", [this, require_auth](const httplib::Request& req, httplib::Response& res) {
         AuthSession session;
-        if (!require_auth(req, res, &session, false)) return;
+        if (!require_auth(req, res, &session, false, true)) return;
 
         int scan_id = 0;
         if (!parse_int_param(get_query_str(req, "scan_id", ""), &scan_id) || scan_id <= 0) {
@@ -1008,14 +1045,19 @@ void ApiServer::setup_routes() {
         }
 
         std::string scan_project;
+        int scan_operator_id = 0;
         PropagationReport rep;
         std::string err;
         std::string csv;
 
         {
             std::lock_guard<std::mutex> lock(mu_);
-            if (!ensure_scan_cached_locked(scan_id, &scan_project, &rep, &err)) {
+            if (!ensure_scan_cached_locked(scan_id, &scan_project, &scan_operator_id, &rep, &err)) {
                 send_json_err(res, 404, err);
+                return;
+            }
+            if (session.role != "ADMIN" && scan_operator_id != session.user_id) {
+                send_json_err(res, 403, "Forbidden: scan belongs to another user");
                 return;
             }
             const DependencyGraph* g = get_graph_locked(scan_project);
