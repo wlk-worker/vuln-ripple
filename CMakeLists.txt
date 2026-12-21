@@ -60,4 +60,16 @@ function(vulnripple_copy_mysql_dll target_name)
     endif()
 endfunction()
 
-# Targets for backend/src/*.cpp and tests/ will be added in Tasks 2-6.
+# Task 2: Handwritten C/C++ Core Graph Engine
+add_library(graph_engine STATIC
+    backend/src/graph_engine.cpp
+    backend/src/graph_engine.h
+)
+
+add_executable(test_graph_engine
+    backend/tests/test_graph_engine.cpp
+)
+target_link_libraries(test_graph_engine PRIVATE graph_engine)
+add_test(NAME test_graph_engine COMMAND test_graph_engine)
+
+# Targets for Tasks 3-6 will be added below.
