@@ -1,0 +1,911 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VulnRipple · 软件供应链漏洞传播分析平台</title>
+  <link rel="stylesheet" href="/css/light_theme.css" />
+</head>
+<body>
+  <div id="app" v-cloak>
+    <!-- Toast Notifications -->
+    <div class="toast-stack">
+      <div v-for="t in toasts" :key="t.id" class="toast" :class="t.type">
+        <span>{{ t.message }}</span>
+      </div>
+    </div>
+
+    <!-- Login Overlay -->
+    <div v-if="!user" class="login-overlay">
+      <div class="login-card">
+        <div class="login-brand">
+          <span class="brand-mark">VR</span>
+          <div>
+            <h1 class="login-title">VulnRipple</h1>
+          </div>
+        </div>
+        <p class="login-subtitle">基于有向图与逆向 BFS 的软件供应链漏洞传播分析平台</p>
+
+        <form @submit.prevent="handleLogin">
+          <div class="form-group">
+            <label class="form-label">用户名</label>
+            <input class="input" v-model.trim="loginForm.username" placeholder="请输入用户名" autocomplete="username" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label">密码</label>
+            <input class="input" type="password" v-model="loginForm.password" placeholder="请输入密码" autocomplete="current-password" required />
+          </div>
+          <button class="btn btn-primary btn-block" type="submit" :disabled="authLoading">
+            {{ authLoading ? '正在登录...' : '登录工作台' }}
+          </button>
+        </form>
+
+        <div class="login-hint">
+          <div>演示账号：</div>
+          <div style="margin-top:4px;">管理员 <code>admin</code> / <code>admin123</code>（全权限）</div>
+          <div style="margin-top:2px;">分析员 <code>analyst</code> / <code>123456</code>（只读分析）</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main Workspace Shell -->
+    <div v-else class="app-shell">
+      <!-- Left Sidebar -->
+      <aside class="sidebar">
+        <div class="sidebar-brand">
+          <span class="brand-mark sm">VR</span>
+          <div>
+            <div class="sidebar-brand-name">VulnRipple</div>
+            <div class="sidebar-brand-sub">供应链波及分析台</div>
+          </div>
+        </div>
+
+        <nav class="nav-list">
+          <button class="nav-item" :class="{ active: activeView === 'graph' }" @click="switchView('graph')">
+            <span class="nav-icon">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><line x1="8.5" y1="7.5" x2="10.8" y2="15.3"/><line x1="15.5" y1="7.5" x2="13.2" y2="15.3"/><line x1="9" y1="6" x2="15" y2="6"/></svg>
+            </span>
+            <span>漏洞传播图谱</span>
+          </button>
+
+          <button class="nav-item" :class="{ active: activeView === 'remediation' }" @click="switchView('remediation')">
+            <span class="nav-icon">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            </span>
+            <span>拓扑修复规划</span>
+          </button>
+
+          <button class="nav-item" :class="{ active: activeView === 'assets' }" @click="switchView('assets')">
+            <span class="nav-icon">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+            </span>
+            <span>SBOM 资产与情报</span>
+          </button>
+
+          <button class="nav-item" :class="{ active: activeView === 'benchmark' }" @click="switchView('benchmark')">
+            <span class="nav-icon">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+            </span>
+            <span>图引擎基准实验室</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="user-pill">
+            <div>
+              <div class="user-name">{{ user.username }}</div>
+              <span class="role-badge" :class="user.role === 'ADMIN' ? 'admin' : 'analyst'">{{ user.role }}</span>
+            </div>
+            <button class="btn btn-ghost btn-xs" @click="handleLogout" title="退出登录">退出</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Content -->
+      <main class="main-area">
+        <!-- Top Bar -->
+        <header class="topbar">
+          <div class="topbar-left">
+            <h2 class="page-title">{{ viewTitle }}</h2>
+            <span v-if="currentProjectMeta" class="badge badge-slate">
+              {{ currentProjectMeta.comp_count }} 组件 · {{ currentProjectMeta.edge_count }} 依赖 · {{ currentProjectMeta.vuln_count }} 漏洞
+            </span>
+          </div>
+          <div class="topbar-right">
+            <div class="project-selector">
+              <span>当前项目</span>
+              <select v-model="currentProject" @change="onProjectChange">
+                <option v-for="p in projects" :key="p.project_key" :value="p.project_key">
+                  {{ p.name }} ({{ p.project_key }})
+                </option>
+              </select>
+            </div>
+          </div>
+        </header>
+
+        <!-- ==================== View 1: 漏洞传播图谱 ==================== -->
+        <section v-show="activeView === 'graph'" class="view-container graph-mode">
+          <!-- Search Bar -->
+          <div class="graph-search-bar">
+            <div class="mode-switch">
+              <button class="mode-btn" :class="{ active: searchType === 'cve' }" @click="setSearchType('cve')">按 CVE 追踪</button>
+              <button class="mode-btn" :class="{ active: searchType === 'component' }" @click="setSearchType('component')">按组件追踪</button>
+            </div>
+
+            <div class="search-suggest-wrap">
+              <input
+                class="input sm"
+                v-model="searchQuery"
+                :placeholder="searchType === 'cve' ? '输入 CVE/GHSA 编号，例如 CVE-2021-44228' : '输入组件@版本，例如 log4j-core@2.14.1'"
+                @focus="showSuggest = true"
+                @blur="delayCloseSuggest"
+                @keyup.enter="runAnalysis"
+              />
+              <div v-if="showSuggest && filteredSuggestions.length > 0" class="suggest-dropdown">
+                <div
+                  v-for="item in filteredSuggestions"
+                  :key="item.key"
+                  class="suggest-item"
+                  @mousedown.prevent="selectSuggestion(item)"
+                >
+                  <span class="suggest-main">{{ item.value }}</span>
+                  <span class="suggest-meta">{{ item.meta }}</span>
+                </div>
+              </div>
+            </div>
+
+            <button class="btn btn-primary btn-sm" @click="runAnalysis" :disabled="analyzing">
+              {{ analyzing ? '追踪中...' : '开始追踪' }}
+            </button>
+            <button class="btn btn-sm" @click="resetToGlobalView">全局视图重置</button>
+          </div>
+
+          <!-- 5 Core Metric Cards -->
+          <div class="metrics-grid">
+            <div class="metric-card">
+              <div class="metric-label"><span>直接受影响 (1跳)</span><span class="badge badge-orange">DIRECT</span></div>
+              <div class="metric-value orange">{{ summary.direct_cnt }}</div>
+              <div class="metric-note">直连漏洞源的组件数</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label"><span>间接受影响 (2跳+)</span><span class="badge badge-amber">TRANS</span></div>
+              <div class="metric-value amber">{{ summary.trans_cnt }}</div>
+              <div class="metric-note">传递波及的上游业务</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label"><span>DEV 剪枝消除误报</span><span class="badge badge-slate">PRUNED</span></div>
+              <div class="metric-value accent">{{ summary.pruned_cnt }}</div>
+              <div class="metric-note">仅由开发依赖引入的组件</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label"><span>最大传播深度</span><span class="badge badge-blue">DEPTH</span></div>
+              <div class="metric-value">{{ summary.max_depth }}</div>
+              <div class="metric-note">平均跳数 {{ Number(summary.avg_depth || 0).toFixed(2) }}</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label"><span>VPSS 动态风险分</span><span class="badge badge-red">SCORE</span></div>
+              <div class="metric-value danger">{{ Number(summary.vpss_score || 0).toFixed(2) }}</div>
+              <div class="metric-note">满分 10.00 动态评估</div>
+            </div>
+          </div>
+
+          <!-- Force-Graph Stage -->
+          <div class="graph-stage">
+            <div ref="graphHost" class="graph-canvas-host"></div>
+
+            <!-- Status Chip -->
+            <div class="graph-status-chip">
+              <span class="dot" :class="{ alert: !!analysisResult }"></span>
+              <span v-if="analysisResult">
+                正在追踪 <b>{{ analysisResult.summary.target_label }}</b> · 扫描ID #{{ analysisResult.scan_id }}
+              </span>
+              <span v-else>
+                全局依赖图 · {{ graphStats.num_vertices }} 节点 / {{ graphStats.num_edges }} 边
+              </span>
+            </div>
+
+            <!-- Top-right Frosted-Glass Control Panel -->
+            <div class="graph-floating-panel" v-show="!drawerOpen">
+              <div class="panel-heading">
+                <span>视图控制</span>
+                <span class="mono" style="font-size:10.5px;">BFS</span>
+              </div>
+
+              <label class="toggle-row">
+                <span>仅生产依赖 (剪枝 DEV)</span>
+                <input type="checkbox" v-model="pruneDev" @change="onPruneDevToggle" />
+              </label>
+
+              <label class="toggle-row">
+                <span>仅看受影响子图</span>
+                <input type="checkbox" v-model="onlyAffected" @change="applyGraphFilters" :disabled="!analysisResult" />
+              </label>
+
+              <div class="slider-row">
+                <div style="display:flex;justify-content:space-between;">
+                  <span>传播深度上限</span>
+                  <span class="mono">{{ analysisResult ? (depthLimit + ' / ' + maxSliderDepth + ' 跳') : '-' }}</span>
+                </div>
+                <input
+                  type="range"
+                  min="1"
+                  :max="maxSliderDepth"
+                  step="1"
+                  v-model.number="depthLimit"
+                  @input="applyGraphFilters"
+                  :disabled="!analysisResult || maxSliderDepth <= 1"
+                />
+              </div>
+
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-sm" style="flex:1;" @click="exportCsvReport" :disabled="!analysisResult">
+                  导出整改 CSV
+                </button>
+              </div>
+            </div>
+
+            <!-- Legend -->
+            <div class="graph-legend">
+              <span class="legend-item"><span class="legend-dot" style="background:#dc2626"></span>漏洞源</span>
+              <span class="legend-item"><span class="legend-dot" style="background:#ea580c"></span>1跳直接</span>
+              <span class="legend-item"><span class="legend-dot" style="background:#d97706"></span>2跳+间接</span>
+              <span class="legend-item"><span class="legend-dot" style="background:#cbd5e1"></span>安全节点</span>
+              <span class="legend-item"><span class="legend-dash"></span>剪枝 DEV 边</span>
+            </div>
+
+            <!-- Right Slide-Out Shortest Exposure Path Drawer -->
+            <aside v-if="drawerOpen && selectedNode" class="path-drawer">
+              <div class="drawer-header">
+                <div>
+                  <div class="text-sm text-muted">组件详情与最短暴露链</div>
+                  <h3 class="drawer-title mono">{{ selectedNode.label }}</h3>
+                </div>
+                <button class="btn btn-ghost btn-xs" @click="closeDrawer">关闭</button>
+              </div>
+              <div class="drawer-body">
+                <div class="detail-kv">
+                  <div class="detail-k">生态 / 版本</div>
+                  <div class="detail-v">{{ selectedNode.ecosystem }} · {{ selectedNode.version }}</div>
+                  <div class="detail-k">状态</div>
+                  <div class="detail-v">
+                    <span class="badge" :class="statusBadgeClass(selectedNode.status)">{{ selectedNode.status }}</span>
+                  </div>
+                  <div class="detail-k">传播跳数</div>
+                  <div class="detail-v">{{ selectedNode.depth >= 0 ? (selectedNode.depth + ' 跳') : '未受影响' }}</div>
+                  <div class="detail-k">入度 / 出度</div>
+                  <div class="detail-v">{{ selectedNode.in_degree }} (被依赖) / {{ selectedNode.out_degree }} (依赖)</div>
+                  <div class="detail-k">关联漏洞数</div>
+                  <div class="detail-v">{{ selectedNode.vuln_count || 0 }}</div>
+                  <div class="detail-k" v-if="selectedNode.fixed_version">建议升级</div>
+                  <div class="detail-v" v-if="selectedNode.fixed_version">
+                    <span class="badge badge-green">{{ selectedNode.fixed_version }}</span>
+                  </div>
+                </div>
+
+                <div v-if="selectedNode.depth >= 0">
+                  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                    <strong style="font-size:12.5px;">最短暴露链</strong>
+                    <span v-if="pathDetail" class="badge badge-red">{{ pathDetail.hop_count }} 跳</span>
+                  </div>
+                  <div v-if="pathLoading" class="text-sm text-muted">正在回溯最短路径...</div>
+                  <div v-else-if="pathDetail && pathDetail.path_labels && pathDetail.path_labels.length" class="chain-list">
+                    <template v-for="(lbl, idx) in pathDetail.path_labels" :key="idx">
+                      <div v-if="idx > 0" class="chain-arrow">↓ 传播至</div>
+                      <div
+                        class="chain-step"
+                        :class="{ 'is-source': idx === 0, 'is-target': idx === pathDetail.path_labels.length - 1 }"
+                      >
+                        <span>{{ lbl }}</span>
+                        <span v-if="idx === 0" class="badge badge-red">源</span>
+                        <span v-else-if="idx === pathDetail.path_labels.length - 1" class="badge badge-blue">当前</span>
+                      </div>
+                    </template>
+                  </div>
+                  <div v-else class="text-sm text-muted">暂无最短路径数据</div>
+                </div>
+                <div v-else class="text-sm text-muted">
+                  当前组件在本次追踪中未处于可达传播链路上。
+                </div>
+
+                <div class="mt-16 flex-gap" v-if="analysisResult">
+                  <button class="btn btn-sm" style="flex:1;" @click="exportCsvReport">导出本次整改 CSV</button>
+                  <button class="btn btn-sm" @click="switchView('remediation')">查看修复规划</button>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- ==================== View 2: 拓扑修复规划与高危枢纽 ==================== -->
+        <section v-show="activeView === 'remediation'" class="view-container">
+          <div v-if="!analysisResult" class="card">
+            <div class="empty-state">
+              <p>请先在「漏洞传播图谱」页执行一次 CVE 或组件波及追踪，系统将基于受影响子图自动生成 Kahn 自底向上修复批次与 Top-K 传播枢纽。</p>
+              <button class="btn btn-primary btn-sm mt-12" @click="switchView('graph')">前往图谱发起追踪</button>
+            </div>
+          </div>
+
+          <template v-else>
+            <!-- Cycle Alert Banner -->
+            <div v-if="analysisResult.remediation_plan && analysisResult.remediation_plan.has_cycle" class="cycle-banner">
+              <div class="cycle-banner-title">
+                <span>检测到循环依赖环路（已通过双向度数剥离精准定位真环节点）</span>
+              </div>
+              <div class="text-sm" style="margin-bottom:8px;">以下节点相互依赖无法单独按拓扑顺序升级，建议作为一个协同发布批次同步修复：</div>
+              <div class="cycle-chips">
+                <span v-for="cn in analysisResult.remediation_plan.cycle_nodes" :key="cn" class="cycle-chip">{{ cn }}</span>
+              </div>
+            </div>
+
+            <div class="two-col-grid">
+              <!-- Left: Kahn Bottom-Up Remediation Timeline -->
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <h3 class="card-title">Kahn 自底向上分步修复规划</h3>
+                    <div class="card-subtitle">优先升级底层基础库，再依次发布上游依赖服务（目标：{{ analysisResult.summary.target_label }}）</div>
+                  </div>
+                  <button class="btn btn-sm" @click="exportCsvReport">导出 CSV</button>
+                </div>
+                <div class="card-body">
+                  <div v-if="remediationLevels.length === 0" class="empty-state">暂无需要修复的节点</div>
+                  <div v-else class="timeline">
+                    <div
+                      v-for="lvl in remediationLevels"
+                      :key="lvl.step"
+                      class="timeline-step"
+                      :class="{ 'is-cycle': lvl.is_cycle_group }"
+                    >
+                      <div class="timeline-head">
+                        <span class="step-badge">Step {{ lvl.step }}</span>
+                        <span v-if="lvl.is_cycle_group" class="badge badge-red">环路协同升级批次</span>
+                        <span v-else class="badge badge-blue">可并行升级 {{ lvl.nodes.length }} 个</span>
+                      </div>
+                      <div class="timeline-nodes">
+                        <div v-for="nd in lvl.nodes" :key="nd.id" class="timeline-node-row">
+                          <span class="node-mono" @click="jumpToGraphNode(nd.id)" title="在图谱中定位">{{ nd.label }}</span>
+                          <span v-if="nd.fixed_version" class="badge badge-green">建议升级: {{ nd.fixed_version }}</span>
+                          <span v-else class="badge badge-slate">协同回归验证</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right: Top-K Propagation Hubs ECharts -->
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <h3 class="card-title">Top-K 高危传播枢纽</h3>
+                    <div class="card-subtitle">按快速排序降序评估中间层组件下游扇出影响，点击柱条跳回图谱定位</div>
+                  </div>
+                  <span class="badge badge-orange">{{ topKHubs.length }} 个枢纽</span>
+                </div>
+                <div class="card-body">
+                  <div v-if="topKHubs.length === 0" class="empty-state">当前波及子图无多跳中间传播枢纽</div>
+                  <div v-else ref="hubsChartHost" class="chart-box"></div>
+                </div>
+              </div>
+            </div>
+          </template>
+        </section>
+
+        <!-- ==================== View 3: SBOM 项目资产与情报中心 ==================== -->
+        <section v-show="activeView === 'assets'" class="view-container">
+          <div class="sub-tabs">
+            <button class="sub-tab" :class="{ active: assetTab === 'projects' }" @click="switchAssetTab('projects')">项目管理与锁文件导入</button>
+            <button class="sub-tab" :class="{ active: assetTab === 'components' }" @click="switchAssetTab('components')">组件资产管理</button>
+            <button class="sub-tab" :class="{ active: assetTab === 'dependencies' }" @click="switchAssetTab('dependencies')">有向依赖边管理</button>
+            <button class="sub-tab" :class="{ active: assetTab === 'vulns' }" @click="switchAssetTab('vulns')">漏洞情报与历史审计</button>
+          </div>
+
+          <!-- Sub-tab 1: Projects & Lockfile Import -->
+          <div v-show="assetTab === 'projects'">
+            <div class="project-cards">
+              <div
+                v-for="p in projects"
+                :key="p.project_key"
+                class="project-card"
+                :class="{ active: p.project_key === currentProject }"
+              >
+                <div class="project-card-head">
+                  <div>
+                    <div class="project-card-title">{{ p.name }}</div>
+                    <div class="project-card-key">{{ p.project_key }}</div>
+                  </div>
+                  <span class="badge badge-blue">{{ p.source_type }}</span>
+                </div>
+                <div class="text-sm text-muted">{{ p.description || '无描述' }}</div>
+                <div class="project-card-stats">
+                  <span>组件 <b>{{ p.comp_count }}</b></span>
+                  <span>边 <b>{{ p.edge_count }}</b></span>
+                  <span>漏洞 <b>{{ p.vuln_count }}</b></span>
+                  <span>冲突 <b>{{ p.hash_collisions }}</b></span>
+                </div>
+                <div class="project-card-actions">
+                  <button class="btn btn-sm" @click="selectAndOpenProject(p.project_key)">切换至此项目</button>
+                  <button
+                    v-if="isAdmin"
+                    class="btn btn-success btn-sm"
+                    :disabled="syncingOsvKey === p.project_key"
+                    @click="syncOsv(p.project_key)"
+                  >
+                    {{ syncingOsvKey === p.project_key ? '同步中...' : '同步 OSV.dev 真实漏洞' }}
+                  </button>
+                  <button
+                    v-if="isAdmin && p.project_key !== 'demo'"
+                    class="btn btn-danger btn-sm"
+                    @click="deleteProject(p.project_key)"
+                  >
+                    删除
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="isAdmin" class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">导入 SBOM / 锁文件创建或覆盖项目</h3>
+                  <div class="card-subtitle">支持单文件（<code>package-lock.json</code>、<code>Cargo.lock</code>、<code>CycloneDX JSON</code>）或三表 CSV（<code>nodes.csv</code> + <code>edges.csv</code> + <code>vulns.csv</code>）</div>
+                </div>
+              </div>
+              <div class="card-body">
+                <form @submit.prevent="importProject">
+                  <div class="form-grid mb-12">
+                    <div>
+                      <label class="form-label">项目标识 (project_key)</label>
+                      <input class="input sm" v-model.trim="importForm.project_key" placeholder="例如 my-web-app" required />
+                    </div>
+                    <div>
+                      <label class="form-label">项目名称</label>
+                      <input class="input sm" v-model.trim="importForm.name" placeholder="例如 业务前端工程" />
+                    </div>
+                    <div>
+                      <label class="form-label">说明</label>
+                      <input class="input sm" v-model.trim="importForm.description" placeholder="可选备注" />
+                    </div>
+                    <div>
+                      <label class="form-label">导入模式</label>
+                      <select class="select sm" v-model="importForm.mode">
+                        <option value="single">单文件锁文件 / CycloneDX</option>
+                        <option value="csv">三表 CSV 导入</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div v-if="importForm.mode === 'single'" class="drop-zone mb-12">
+                    <label class="form-label">选择锁文件（package-lock.json / Cargo.lock / *.cdx.json）</label>
+                    <input type="file" accept=".json,.lock" @change="onSingleFileChange" />
+                  </div>
+                  <div v-else class="form-grid mb-12 drop-zone">
+                    <div>
+                      <label class="form-label">nodes.csv</label>
+                      <input type="file" accept=".csv" @change="e => importForm.nodes_file = e.target.files[0] || null" />
+                    </div>
+                    <div>
+                      <label class="form-label">edges.csv</label>
+                      <input type="file" accept=".csv" @change="e => importForm.edges_file = e.target.files[0] || null" />
+                    </div>
+                    <div>
+                      <label class="form-label">vulns.csv</label>
+                      <input type="file" accept=".csv" @change="e => importForm.vulns_file = e.target.files[0] || null" />
+                    </div>
+                  </div>
+
+                  <div class="flex-gap" style="justify-content:space-between;">
+                    <label class="toggle-row" style="gap:6px;">
+                      <input type="checkbox" v-model="importForm.overwrite" />
+                      <span>若 project_key 已存在则覆盖</span>
+                    </label>
+                    <button class="btn btn-primary btn-sm" type="submit" :disabled="importing">
+                      {{ importing ? '正在解析入库...' : '上传并构建图引擎' }}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab 2: Components -->
+          <div v-show="assetTab === 'components'">
+            <div class="toolbar">
+              <div class="toolbar-group">
+                <input class="input sm" style="width:240px;" v-model.trim="compQuery.q" placeholder="搜索组件名或生态" @keyup.enter="loadComponents(1)" />
+                <button class="btn btn-sm" @click="loadComponents(1)">查询</button>
+              </div>
+              <span class="text-sm text-muted">共 {{ compState.total }} 个组件</span>
+            </div>
+
+            <div v-if="isAdmin" class="card mb-12">
+              <div class="card-body">
+                <form class="form-grid" @submit.prevent="addComponent">
+                  <div>
+                    <label class="form-label">组件名</label>
+                    <input class="input sm" v-model.trim="compForm.name" placeholder="例如 fastjson" required />
+                  </div>
+                  <div>
+                    <label class="form-label">版本</label>
+                    <input class="input sm" v-model.trim="compForm.version" placeholder="例如 1.2.68" required />
+                  </div>
+                  <div>
+                    <label class="form-label">生态 (Ecosystem)</label>
+                    <select class="select sm" v-model="compForm.ecosystem">
+                      <option value="Maven">Maven</option>
+                      <option value="npm">npm</option>
+                      <option value="crates.io">crates.io</option>
+                      <option value="PyPI">PyPI</option>
+                      <option value="Go">Go</option>
+                      <option value="APT">APT</option>
+                    </select>
+                  </div>
+                  <div>
+                    <button class="btn btn-primary btn-sm" type="submit">新增组件</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>组件名</th>
+                    <th>版本</th>
+                    <th>生态</th>
+                    <th>入度 (被依赖)</th>
+                    <th>出度 (依赖)</th>
+                    <th>挂载漏洞</th>
+                    <th v-if="isAdmin">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="c in compState.items" :key="c.id">
+                    <td class="mono">{{ c.id }}</td>
+                    <td class="mono" style="font-weight:600;">{{ c.name }}</td>
+                    <td class="mono">{{ c.version }}</td>
+                    <td><span class="badge badge-slate">{{ c.ecosystem }}</span></td>
+                    <td>{{ c.in_degree }}</td>
+                    <td>{{ c.out_degree }}</td>
+                    <td>
+                      <span v-if="!c.vulns || !c.vulns.length" class="text-muted">-</span>
+                      <span v-for="v in c.vulns" :key="v.id" class="badge badge-red" style="margin-right:4px;">{{ v.cve_id }}</span>
+                    </td>
+                    <td v-if="isAdmin">
+                      <button class="btn btn-danger btn-xs" @click="deleteComponent(c.id)">删除</button>
+                    </td>
+                  </tr>
+                  <tr v-if="compState.items.length === 0">
+                    <td :colspan="isAdmin ? 8 : 7" class="empty-state">暂无匹配的组件记录</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="pagination">
+              <span>第 {{ compQuery.page }} / {{ compTotalPages }} 页</span>
+              <button class="btn btn-xs" :disabled="compQuery.page <= 1" @click="loadComponents(compQuery.page - 1)">上一页</button>
+              <button class="btn btn-xs" :disabled="compQuery.page >= compTotalPages" @click="loadComponents(compQuery.page + 1)">下一页</button>
+            </div>
+          </div>
+
+          <!-- Sub-tab 3: Dependencies -->
+          <div v-show="assetTab === 'dependencies'">
+            <div class="toolbar">
+              <div class="toolbar-group">
+                <input class="input sm" style="width:240px;" v-model.trim="depQuery.q" placeholder="搜索依赖组件名" @keyup.enter="loadDependencies(1)" />
+                <button class="btn btn-sm" @click="loadDependencies(1)">查询</button>
+              </div>
+              <span class="text-sm text-muted">共 {{ depState.total }} 条有向依赖边</span>
+            </div>
+
+            <div v-if="isAdmin" class="card mb-12">
+              <div class="card-body">
+                <form class="form-grid" @submit.prevent="addDependency">
+                  <div>
+                    <label class="form-label">上游组件 ID (src_id，发起依赖方)</label>
+                    <input class="input sm" type="number" v-model.number="depForm.src_id" placeholder="例如 2" required />
+                  </div>
+                  <div>
+                    <label class="form-label">底层组件 ID (dst_id，被依赖方)</label>
+                    <input class="input sm" type="number" v-model.number="depForm.dst_id" placeholder="例如 1" required />
+                  </div>
+                  <div>
+                    <label class="form-label">依赖作用域</label>
+                    <select class="select sm" v-model="depForm.dep_scope">
+                      <option value="RUNTIME">RUNTIME (生产依赖)</option>
+                      <option value="DEV">DEV (开发/测试依赖)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <button class="btn btn-primary btn-sm" type="submit">新增依赖边</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>上游组件 (src)</th>
+                    <th>关系</th>
+                    <th>底层组件 (dst)</th>
+                    <th>作用域</th>
+                    <th v-if="isAdmin">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="d in depState.items" :key="d.id">
+                    <td class="mono">{{ d.id }}</td>
+                    <td class="mono">{{ d.src_label }} <span class="text-muted">(#{{ d.src_id }})</span></td>
+                    <td class="text-muted">依赖于 →</td>
+                    <td class="mono">{{ d.dst_label }} <span class="text-muted">(#{{ d.dst_id }})</span></td>
+                    <td>
+                      <span class="badge" :class="d.dep_scope === 'RUNTIME' ? 'badge-blue' : 'badge-slate'">{{ d.dep_scope }}</span>
+                    </td>
+                    <td v-if="isAdmin">
+                      <button class="btn btn-danger btn-xs" @click="deleteDependency(d.id)">删除</button>
+                    </td>
+                  </tr>
+                  <tr v-if="depState.items.length === 0">
+                    <td :colspan="isAdmin ? 6 : 5" class="empty-state">暂无匹配的依赖边记录</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="pagination">
+              <span>第 {{ depQuery.page }} / {{ depTotalPages }} 页</span>
+              <button class="btn btn-xs" :disabled="depQuery.page <= 1" @click="loadDependencies(depQuery.page - 1)">上一页</button>
+              <button class="btn btn-xs" :disabled="depQuery.page >= depTotalPages" @click="loadDependencies(depQuery.page + 1)">下一页</button>
+            </div>
+          </div>
+
+          <!-- Sub-tab 4: Vulnerabilities & Historical Scans -->
+          <div v-show="assetTab === 'vulns'">
+            <div class="card mb-16">
+              <div class="card-header">
+                <h3 class="card-title">漏洞情报库（{{ vulns.length }} 条）</h3>
+                <div class="toolbar-group">
+                  <input class="input sm" style="width:200px;" v-model.trim="vulnSearch" placeholder="按 CVE 或组件过滤" @keyup.enter="loadVulnerabilities" />
+                  <button class="btn btn-sm" @click="loadVulnerabilities">过滤</button>
+                </div>
+              </div>
+              <div class="card-body">
+                <form v-if="isAdmin" class="form-grid mb-12" @submit.prevent="addVulnerability">
+                  <div>
+                    <label class="form-label">组件 ID</label>
+                    <input class="input sm" type="number" v-model.number="vulnForm.component_id" placeholder="如 1" required />
+                  </div>
+                  <div>
+                    <label class="form-label">CVE / GHSA 编号</label>
+                    <input class="input sm" v-model.trim="vulnForm.cve_id" placeholder="CVE-2024-xxxx" required />
+                  </div>
+                  <div>
+                    <label class="form-label">CVSS 评分</label>
+                    <input class="input sm" type="number" step="0.1" min="0" max="10" v-model.number="vulnForm.cvss_score" />
+                  </div>
+                  <div>
+                    <label class="form-label">严重等级</label>
+                    <select class="select sm" v-model="vulnForm.severity">
+                      <option value="CRITICAL">CRITICAL</option>
+                      <option value="HIGH">HIGH</option>
+                      <option value="MEDIUM">MEDIUM</option>
+                      <option value="LOW">LOW</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="form-label">建议修复版本</label>
+                    <input class="input sm" v-model.trim="vulnForm.fixed_version" placeholder="例如 2.17.1" />
+                  </div>
+                  <div>
+                    <button class="btn btn-primary btn-sm" type="submit">录入漏洞</button>
+                  </div>
+                </form>
+
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>漏洞编号</th>
+                        <th>受影响组件</th>
+                        <th>生态</th>
+                        <th>CVSS</th>
+                        <th>等级</th>
+                        <th>建议修复版本</th>
+                        <th>描述</th>
+                        <th v-if="isAdmin">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="v in vulns" :key="v.id">
+                        <td class="mono" style="font-weight:600;color:#dc2626;">{{ v.cve_id }}</td>
+                        <td class="mono">{{ v.component_label }}</td>
+                        <td><span class="badge badge-slate">{{ v.ecosystem }}</span></td>
+                        <td class="mono">{{ Number(v.cvss_score || 0).toFixed(1) }}</td>
+                        <td><span class="badge" :class="severityBadgeClass(v.severity)">{{ v.severity }}</span></td>
+                        <td>
+                          <span v-if="v.fixed_version" class="badge badge-green">{{ v.fixed_version }}</span>
+                          <span v-else class="text-muted">-</span>
+                        </td>
+                        <td style="max-width:260px;">{{ v.description || '-' }}</td>
+                        <td v-if="isAdmin">
+                          <button class="btn btn-danger btn-xs" @click="deleteVulnerability(v.id)">删除</button>
+                        </td>
+                      </tr>
+                      <tr v-if="vulns.length === 0">
+                        <td :colspan="isAdmin ? 8 : 7" class="empty-state">当前项目暂无漏洞记录</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Historical Scan Audit Table -->
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">历史扫描审计日志（{{ scans.length }} 条）</h3>
+                <button class="btn btn-sm" @click="loadScans">刷新</button>
+              </div>
+              <div class="card-body" style="padding:0;">
+                <div class="table-wrap" style="border:none;border-radius:0 0 10px 10px;">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>扫描ID</th>
+                        <th>查询目标</th>
+                        <th>DEV 剪枝</th>
+                        <th>直接/间接</th>
+                        <th>消除误报</th>
+                        <th>最大深度</th>
+                        <th>VPSS</th>
+                        <th>操作人</th>
+                        <th>时间</th>
+                        <th>操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="s in scans" :key="s.id">
+                        <td class="mono">#{{ s.id }}</td>
+                        <td class="mono" style="font-weight:600;">{{ s.query_target }} <span class="badge badge-slate">{{ s.query_type }}</span></td>
+                        <td><span class="badge" :class="s.prune_dev ? 'badge-blue' : 'badge-slate'">{{ s.prune_dev ? '开启' : '关闭' }}</span></td>
+                        <td>{{ s.direct_cnt }} / {{ s.trans_cnt }}</td>
+                        <td>{{ s.pruned_cnt }}</td>
+                        <td>{{ s.max_depth }}</td>
+                        <td class="mono" style="font-weight:600;color:#dc2626;">{{ Number(s.vpss_score || 0).toFixed(2) }}</td>
+                        <td>{{ s.operator_name }}</td>
+                        <td class="text-sm text-muted">{{ s.scan_time }}</td>
+                        <td>
+                          <div class="flex-gap">
+                            <button class="btn btn-xs" @click="reInspectScan(s)">复现</button>
+                            <button class="btn btn-xs" @click="downloadExportByScanId(s.id)">导出 CSV</button>
+                          </div>
+                        </td>
+                      </tr>
+                      <tr v-if="scans.length === 0">
+                        <td colspan="10" class="empty-state">暂无历史扫描审计记录</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== View 4: 图引擎性能基准实验室 ==================== -->
+        <section v-show="activeView === 'benchmark'" class="view-container">
+          <!-- Current Project Hash Table Telemetry -->
+          <div class="metrics-grid cols-4 mb-16">
+            <div class="metric-card">
+              <div class="metric-label">哈希表桶数 (HASH_BUCKETS)</div>
+              <div class="metric-value accent">{{ graphStats.hash_buckets || 0 }}</div>
+              <div class="metric-note">DJB2 链地址法定长桶</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">总插入键值数</div>
+              <div class="metric-value">{{ graphStats.hash_insertions || 0 }}</div>
+              <div class="metric-note">name@version + db_id 双索引</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">哈希冲突次数</div>
+              <div class="metric-value" :class="graphStats.hash_collisions > 0 ? 'orange' : 'success'">{{ graphStats.hash_collisions || 0 }}</div>
+              <div class="metric-note">当前项目内存图实时统计</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">非空桶平均链长</div>
+              <div class="metric-value">{{ Number(graphStats.avg_bucket_len || 0).toFixed(3) }}</div>
+              <div class="metric-note">理想 O(1) 接近 1.000</div>
+            </div>
+          </div>
+
+          <!-- Scale Controls -->
+          <div class="card mb-16">
+            <div class="card-body bench-controls">
+              <div class="scale-checks">
+                <span class="text-sm" style="font-weight:600;color:#475569;">测试图规模 (V):</span>
+                <label v-for="sc in availableScales" :key="sc" class="scale-check">
+                  <input type="checkbox" :value="sc" v-model="selectedScales" />
+                  <span class="mono">{{ sc.toLocaleString() }}</span>
+                </label>
+              </div>
+              <button class="btn btn-primary btn-sm" @click="runBenchmark" :disabled="benchmarking || selectedScales.length === 0">
+                {{ benchmarking ? 'C++ 内存压测运行中...' : '运行性能基准测试' }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Side-by-side ECharts -->
+          <div class="two-col-grid">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">内存占用对比 (Dual Adj-List vs Adj-Matrix)</h3>
+                <button class="btn btn-xs" @click="exportBenchChart('benchMem', 'vulnripple-memory-benchmark.png')" :disabled="!benchmarkResults.length">导出白底高清 PNG</button>
+              </div>
+              <div class="card-body">
+                <div v-if="!benchmarkResults.length" class="empty-state">点击上方「运行性能基准测试」生成对比图表</div>
+                <div v-show="benchmarkResults.length" ref="benchMemHost" class="chart-box bench"></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">追踪耗时对比 (Forward Scan vs Reverse BFS)</h3>
+                <button class="btn btn-xs" @click="exportBenchChart('benchLatency', 'vulnripple-latency-benchmark.png')" :disabled="!benchmarkResults.length">导出白底高清 PNG</button>
+              </div>
+              <div class="card-body">
+                <div v-if="!benchmarkResults.length" class="empty-state">点击上方「运行性能基准测试」生成对比图表</div>
+                <div v-show="benchmarkResults.length" ref="benchLatHost" class="chart-box bench"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Benchmark Raw Table -->
+          <div v-if="benchmarkResults.length" class="card mt-16">
+            <div class="card-header">
+              <h3 class="card-title">实测原始数据表</h3>
+            </div>
+            <div class="card-body" style="padding:0;">
+              <div class="table-wrap" style="border:none;border-radius:0 0 10px 10px;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>顶点数 V</th>
+                      <th>边数 E</th>
+                      <th>双邻接表内存</th>
+                      <th>邻接矩阵内存</th>
+                      <th>正向全图扫描耗时</th>
+                      <th>逆向 BFS 耗时</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="pt in benchmarkResults" :key="pt.scale_v">
+                      <td class="mono">{{ pt.scale_v.toLocaleString() }}</td>
+                      <td class="mono">{{ pt.scale_e.toLocaleString() }}</td>
+                      <td class="mono">{{ formatBytes(pt.adj_list_bytes) }}</td>
+                      <td class="mono">{{ formatBytes(pt.adj_matrix_bytes) }}</td>
+                      <td class="mono">{{ Number(pt.forward_scan_us).toFixed(1) }} µs</td>
+                      <td class="mono" style="color:#16a34a;font-weight:600;">{{ Number(pt.reverse_bfs_us).toFixed(1) }} µs</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Local Offline Vendor Bundles (Zero External CDN Links) -->
+  <script src="/vendor/vue.global.prod.js"></script>
+  <script src="/vendor/force-graph.min.js"></script>
+  <script src="/vendor/echarts.min.js"></script>
+  <script src="/js/graph_view.js"></script>
+  <script src="/js/charts_view.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>
